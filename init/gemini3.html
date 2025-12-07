@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stream Background</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; }
+        canvas { display: block; }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        // --- GLOBAL PARAMS (Controlled by Parent) ---
+        const PARAMS = {
+            bpm: 120,
+            temperature: 0.2, // 0 = Cool, 1 = Warm
+            intensity: 0.6,
+            speed: 1.0
+        };
+
+        // --- PALETTES ---
+        const PALETTE_COOL = {
+            bg: new THREE.Color(0x050011),
+            grid: new THREE.Color(0x00ffff),
+            sun: new THREE.Color(0x9900ff),
+            fog: new THREE.Color(0x050011)
+        };
+        const PALETTE_WARM = {
+            bg: new THREE.Color(0x1a0500),
+            grid: new THREE.Color(0xff0055),
+            sun: new THREE.Color(0xffaa00),
+            fog: new THREE.Color(0x1a0500)
+        };
+
+        // --- SCENE SETUP ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x000000, 0.02);
+
+        const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 3, 10);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        // --- POST PROCESSING ---
+        const composer = new EffectComposer(renderer);
+        composer.addPass(new RenderPass(scene, camera));
+        
+        const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+        bloomPass.threshold = 0.05;
+        bloomPass.radius = 0.4;
+        composer.addPass(bloomPass);
+
+        // --- OBJECTS ---
+
+        // 1. Terrain Grid
+        const gridGeo = new THREE.PlaneGeometry(200, 200, 80, 80);
+        // Displace initial
+        const posAttribute = gridGeo.attributes.position;
+        for (let i = 0; i < posAttribute.count; i++) {
+            const x = posAttribute.getX(i);
+            const y = posAttribute.getY(i);
+            // Initial wave
+            posAttribute.setZ(i, Math.sin(x * 0.2) * Math.sin(y * 0.2) * 2);
+        }
+        gridGeo.computeVertexNormals();
+
+        const gridMat = new THREE.MeshStandardMaterial({
+            color: 0x000000,
+            emissive: PALETTE_COOL.grid,
+            emissiveIntensity: 0.5,
+            wireframe: true,
+            roughness: 0.1,
+            metalness: 0.9
+        });
+        const grid = new THREE.Mesh(gridGeo, gridMat);
+        grid.rotation.x = -Math.PI / 2;
+        scene.add(grid);
+
+        // 2. Retro Sun
+        const sunGeo = new THREE.CircleGeometry(40, 64);
+        const sunMat = new THREE.ShaderMaterial({
+            uniforms: {
+                uColor1: { value: new THREE.Color() },
+                uColor2: { value: new THREE.Color() },
+                uTime: { value: 0 }
+            },
+            vertexShader: `
+                varying vec2 vUv;
+                void main() {
+                    vUv = uv;
+                    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                }
+            `,
+            fragmentShader: `
+                varying vec2 vUv;
+                uniform vec3 uColor1;
+                uniform vec3 uColor2;
+                uniform float uTime;
+                
+                void main() {
+                    float y = vUv.y;
+                    float stripe = sin(y * 30.0 - uTime * 2.0);
+                    if (stripe > 0.5 + (y * 0.4)) discard;
+                    
+                    vec3 color = mix(uColor2, uColor1, y);
+                    gl_FragColor = vec4(color, 1.0);
+                }
+            `,
+            transparent: true
+        });
+        const sun = new THREE.Mesh(sunGeo, sunMat);
+        sun.position.set(0, 20, -100);
+        scene.add(sun);
+
+        // 3. Floating Particles
+        const partGeo = new THREE.BufferGeometry();
+        const partCount = 500;
+        const partPos = new Float32Array(partCount * 3);
+        for(let i=0; i<partCount * 3; i++) {
+            partPos[i] = (Math.random() - 0.5) * 200;
+        }
+        partGeo.setAttribute('position', new THREE.BufferAttribute(partPos, 3));
+        const partMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.4, transparent: true, opacity: 0.8 });
+        const particles = new THREE.Points(partGeo, partMat);
+        scene.add(particles);
+
+        // --- ANIMATION STATE ---
+        const clock = new THREE.Clock();
+        
+        // Listen for React updates
+        window.addEventListener('message', (e) => {
+            if (e.data && e.data.type === 'UPDATE_PARAMS') {
+                const p = e.data.payload;
+                if (p.bpm !== undefined) PARAMS.bpm = p.bpm;
+                if (p.temperature !== undefined) PARAMS.temperature = p.temperature;
+                if (p.intensity !== undefined) PARAMS.intensity = p.intensity;
+                if (p.speed !== undefined) PARAMS.speed = p.speed;
+            }
+        });
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = clock.getElapsedTime();
+            
+            // 1. Calculate Pulse based on BPM
+            const beatDur = 60 / PARAMS.bpm;
+            // A value oscillating 0 to 1 every beat
+            const beat = (time % beatDur) / beatDur;
+            const pulse = Math.sin(beat * Math.PI); // Smooth curve 0->1->0
+
+            // 2. Apply Temperature (Colors)
+            const t = PARAMS.temperature;
+            const currentBg = new THREE.Color().lerpColors(PALETTE_COOL.bg, PALETTE_WARM.bg, t);
+            const currentGrid = new THREE.Color().lerpColors(PALETTE_COOL.grid, PALETTE_WARM.grid, t);
+            const currentSun1 = new THREE.Color().lerpColors(PALETTE_COOL.sun, PALETTE_WARM.sun, t);
+            const currentSun2 = new THREE.Color().lerpColors(new THREE.Color(0xff00aa), new THREE.Color(0xffff00), t);
+
+            scene.background = currentBg;
+            scene.fog.color = currentBg;
+            grid.material.emissive = currentGrid;
+            
+            // Scale emissive intensity with BPM pulse + Intensity Param
+            const pulseStrength = 0.5 + (pulse * 0.5 * PARAMS.intensity); 
+            grid.material.emissiveIntensity = pulseStrength + (PARAMS.intensity * 0.5);
+
+            // Sun Shader
+            sun.material.uniforms.uColor1.value.copy(currentSun1);
+            sun.material.uniforms.uColor2.value.copy(currentSun2);
+            sun.material.uniforms.uTime.value = time;
+            // Sun pulsing size
+            const sunScale = 1 + (pulse * 0.05 * PARAMS.intensity);
+            sun.scale.setScalar(sunScale);
+
+            // 3. Bloom / Post-Process
+            bloomPass.strength = 1.0 + (PARAMS.intensity * 2.0); // 1.0 to 3.0
+
+            // 4. Movement (Infinite Scroll)
+            const speed = 10 * PARAMS.speed;
+            grid.position.z = (time * speed) % 20; // reset every 20 units
+            particles.position.z = (time * speed * 0.5) % 200;
+
+            // Camera Sway (Cinematic)
+            camera.position.x = Math.sin(time * 0.1) * 2;
+            camera.position.y = 3 + Math.cos(time * 0.15) * 0.5;
+            camera.lookAt(0, 5, -100);
+
+            composer.render();
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
